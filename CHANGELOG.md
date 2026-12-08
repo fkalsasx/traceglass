@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.2.0 — 2026-12-09
+
+- Add 4 new deterministic findings with zero false positives: duplicate `GET`/`HEAD` requests, uncompressed text/JSON/JS/CSS/SVG payloads (`≥ 10 kB`), slow DNS + TCP/TLS handshakes (`≥ 300 ms`), and HTTP 3xx redirect chains.
+- Add full latency percentiles (`p50`, `p90`, `p95`, `p99`) across JSON, CLI text, Markdown, and standalone HTML reports, plus protocol breakdowns (`HTTP/3`, `HTTP/2`, `HTTP/1.1`) in Overview.
+- Expand query language with `wait:` (TTFB), `protocol:`, `encoding:` (`gzip`, `br`, `none`), and `is:redirect`, `is:duplicate`, `is:uncompressed`, `is:slow`.
+- Add shell-safe redacted `Copy safe cURL` (`buildSafeCurl`) in Request Details, `Slowest wait (TTFB)` waterfall sort, error sparkbar highlighting, and config-driven slow duration thresholds.
+- Expand the Turkish local analyst with 4 new evidence-backed topics (`duplicates`, `compression`, `redirects`, `connections`).
+- Add `--fail-on-new-failures` CI flag to CLI, preserve anonymized multi-page grouping (`page_1`, `page_2`, ...) during idempotent HAR sanitization, add `content_encoding` and `protocol` columns to CSV exports, and centralize `VERSION`.
+
 ## 2.1.0 — 2026-10-22
 
 - Add a free Turkish local interpreter with deterministic, scoped explanations and no language model, API call or model download.

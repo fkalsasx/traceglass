@@ -2,7 +2,7 @@
 import { readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { analyzeHar, compareHar, sanitizeHar, createReport, createHtmlReport, createCsv, normalizeConfig, formatBytes, formatDuration, MAX_BYTES } from '../lib/index.js';
+import { analyzeHar, compareHar, sanitizeHar, createReport, createHtmlReport, createCsv, normalizeConfig, formatBytes, formatDuration, MAX_BYTES, VERSION } from '../lib/index.js';
 
 const HELP = `traceglass — see the whole request.
 
@@ -12,16 +12,17 @@ Usage:
   traceglass sanitize <capture.har> --output <clean.har>
 
 Analyze options:
-  --baseline <file>       Compare endpoint medians with an earlier capture
-  --format <format>       text (default), json, markdown, html, or csv
-  --config <file>         JSON thresholds and budgets; fail on exceeded/unknown budgets
-  --page <pageref>        Analyze one HAR page (baseline remains all pages)
-  --baseline-page <id>    Select a page in the baseline capture
-  --query <expression>    Filter before analysis: 'status:5xx time:>500ms'
-  --output <file>         Write a new file instead of stdout (never overwrites)
-  --fail-on-errors       Exit 2 if requests have status 0 or >= 400
-  --fail-on-regression   Exit 2 on regressions; requires --baseline
-  --max-p95 <ms>          Exit 2 if p95 request duration exceeds this budget
+  --baseline <file>        Compare endpoint medians with an earlier capture
+  --format <format>        text (default), json, markdown, html, or csv
+  --config <file>          JSON thresholds and budgets; fail on exceeded/unknown budgets
+  --page <pageref>         Analyze one HAR page (baseline remains all pages)
+  --baseline-page <id>     Select a page in the baseline capture
+  --query <expression>     Filter before analysis: 'status:5xx wait:>500ms'
+  --output <file>          Write a new file instead of stdout (never overwrites)
+  --fail-on-errors         Exit 2 if requests have status 0 or >= 400
+  --fail-on-regression     Exit 2 on regressions; requires --baseline
+  --fail-on-new-failures   Exit 2 on newly failing endpoints; requires --baseline
+  --max-p95 <ms>           Exit 2 if p95 request duration exceeds this budget
 
 Exit codes: 0 success · 1 invalid input / IO error · 2 budget exceeded
 Node.js 22+ · No uploads · No runtime dependencies
@@ -40,7 +41,7 @@ function textReport(analysis, comparison) {
     `  Requests       ${s.count} (${s.failed} failed)`,
     `  Capture span   ${formatDuration(s.duration)}`,
     `  Transfer       ${s.unknownTransfer ? 'at least ' : ''}${formatBytes(s.totalTransfer)}`,
-    `  p95 request    ${formatDuration(s.p95)}`,
+    `  Latency        p50 ${formatDuration(s.p50 ?? s.median)} · p90 ${formatDuration(s.p90 ?? s.p95)} · p95 ${formatDuration(s.p95)} · p99 ${formatDuration(s.p99 ?? s.p95)}`,
     `  Domains        ${s.domains}`, '', 'FINDINGS'];
   if (!analysis.findings.length) lines.push('  No threshold-based findings.');
   for (const f of analysis.findings) lines.push(`  [${f.severity.toUpperCase()}] ${terminalSafe(f.title)}`, `    ${terminalSafe(f.detail)}`);
@@ -56,10 +57,10 @@ try {
     help: { type: 'boolean', short: 'h' }, version: { type: 'boolean', short: 'v' },
     baseline: { type: 'string' }, format: { type: 'string', default: 'text' }, output: { type: 'string', short: 'o' },
     config: { type: 'string' }, page: { type: 'string' }, 'baseline-page': { type: 'string' }, query: { type: 'string' },
-    port: { type: 'string', default: '4273' }, 'fail-on-errors': { type: 'boolean' }, 'fail-on-regression': { type: 'boolean' }, 'max-p95': { type: 'string' },
+    port: { type: 'string', default: '4273' }, 'fail-on-errors': { type: 'boolean' }, 'fail-on-regression': { type: 'boolean' }, 'fail-on-new-failures': { type: 'boolean' }, 'max-p95': { type: 'string' },
   } });
   const [command, file, ...extra] = positionals;
-  if (values.version) console.log('2.1.0');
+  if (values.version) console.log(VERSION);
   else if (values.help || !command) console.log(HELP);
   else if (command === 'view') {
     if (file) throw new Error('view takes no file arguments. Open a HAR in the browser.');
@@ -73,6 +74,7 @@ try {
     if (!['text', 'json', 'markdown', 'html', 'csv'].includes(values.format)) throw new Error('Format must be text, json, markdown, html or csv.');
     if (values['baseline-page'] !== undefined && !values.baseline) throw new Error('--baseline-page requires --baseline.');
     if (values['fail-on-regression'] && !values.baseline) throw new Error('--fail-on-regression requires --baseline.');
+    if (values['fail-on-new-failures'] && !values.baseline) throw new Error('--fail-on-new-failures requires --baseline.');
     const budget = values['max-p95'] === undefined ? null : Number(values['max-p95']);
     if (budget !== null && (!Number.isFinite(budget) || budget < 0)) throw new Error('--max-p95 must be a nonnegative number of milliseconds.');
     if (command === 'sanitize' && !values.output) throw new Error('Sanitizing requires --output <new-file.har>. The source is never overwritten.');
@@ -88,7 +90,7 @@ try {
       const baseline = values.baseline ? analyzeHar(await load(values.baseline), path.basename(values.baseline), { config, ...(values['baseline-page'] === undefined ? {} : { pageId: values['baseline-page'] }) }) : null;
       const comparison = baseline ? compareHar(baseline, analysis) : null;
       output = values.format === 'json' ? JSON.stringify({ ...analysis, comparison }, null, 2) + '\n' : values.format === 'markdown' ? createReport(analysis, comparison) : values.format === 'html' ? createHtmlReport(analysis, comparison) : values.format === 'csv' ? createCsv(analysis) : textReport(analysis, comparison);
-      failed = Boolean(values['fail-on-errors'] && analysis.summary.failed || values['fail-on-regression'] && comparison?.regressions || budget !== null && analysis.summary.p95 > budget || values.config && analysis.budgets.some(b => b.status !== 'pass'));
+      failed = Boolean(values['fail-on-errors'] && analysis.summary.failed || values['fail-on-regression'] && comparison?.regressions || values['fail-on-new-failures'] && comparison?.newFailures || budget !== null && analysis.summary.p95 > budget || values.config && analysis.budgets.some(b => b.status !== 'pass'));
     }
     if (values.output) { await writeFile(values.output, output, { flag: 'wx' }); process.stderr.write(`Wrote ${terminalSafe(values.output)}\n`); }
     else process.stdout.write(output);

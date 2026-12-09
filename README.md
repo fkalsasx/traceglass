@@ -148,6 +148,36 @@ COMPARISON  ·  checkout-before.har → checkout.har
   3 regressions · 0 improvements · 0 added · 0 removed
 ```
 
+### Gate critical request groups in CI
+
+Use `--scenario-budgets` to enforce separate limits for checkout, search, or any other set of requests. A healthy capture-wide p95 can hide a regression in a small request group.
+
+Save this example as `scenario-budgets.json`:
+
+```json
+[
+  {
+    "name": "Checkout document",
+    "query": "method:GET /checkout type:document",
+    "minRequests": 1,
+    "budgets": { "p95Ms": 300, "failed": 0 }
+  },
+  {
+    "name": "Images",
+    "query": "type:image",
+    "budgets": { "transferBytes": 1000000 }
+  }
+]
+```
+
+```sh
+node bin/traceglass.mjs analyze examples/checkout.har --scenario-budgets scenario-budgets.json --format markdown
+```
+
+Scenarios use the same query syntax as the request table and run within the selected page and CLI query. Each scenario requires at least one match by default. Raise `minRequests` to enforce a larger sample. With too few matches, the coverage check fails and the other limits for that scenario are skipped. Each scenario enforces only the limits it names. An exceeded limit, unknown transfer result, or failed coverage check exits 2. Invalid configuration exits 1. Use `--config` as well to enforce capture-wide limits.
+
+Text, JSON, Markdown and HTML reports include the scenario results alongside the capture-wide budgets. CSV keeps its request columns and prints scenario results to stderr.
+
 ### Use the same engine in code
 
 ```js

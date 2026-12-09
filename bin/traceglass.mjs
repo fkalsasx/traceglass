@@ -3,6 +3,7 @@ import { readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { analyzeHar, compareHar, sanitizeHar, createReport, createHtmlReport, createCsv, normalizeConfig, formatBytes, formatDuration, MAX_BYTES, VERSION } from '../lib/index.js';
+import { evaluateScenarioBudgets } from '../lib/scenario-budgets.js';
 
 const HELP = `traceglass — see the whole request.
 
@@ -15,6 +16,7 @@ Analyze options:
   --baseline <file>        Compare endpoint medians with an earlier capture
   --format <format>        text (default), json, markdown, html, or csv
   --config <file>          JSON thresholds and budgets; fail on exceeded/unknown budgets
+  --scenario-budgets <file>  Enforce budgets for named subsets of requests
   --page <pageref>         Analyze one HAR page (baseline remains all pages)
   --baseline-page <id>     Select a page in the baseline capture
   --query <expression>     Filter before analysis: 'status:5xx wait:>500ms'
@@ -56,10 +58,14 @@ try {
   const { values, positionals } = parseArgs({ allowPositionals: true, strict: true, options: {
     help: { type: 'boolean', short: 'h' }, version: { type: 'boolean', short: 'v' },
     baseline: { type: 'string' }, format: { type: 'string', default: 'text' }, output: { type: 'string', short: 'o' },
-    config: { type: 'string' }, page: { type: 'string' }, 'baseline-page': { type: 'string' }, query: { type: 'string' },
+    config: { type: 'string' }, 'scenario-budgets': { type: 'string' }, page: { type: 'string' }, 'baseline-page': { type: 'string' }, query: { type: 'string' },
     port: { type: 'string', default: '4273' }, 'fail-on-errors': { type: 'boolean' }, 'fail-on-regression': { type: 'boolean' }, 'fail-on-new-failures': { type: 'boolean' }, 'max-p95': { type: 'string' },
   } });
   const [command, file, ...extra] = positionals;
+  const scenarioFile = values['scenario-budgets'];
+  if (scenarioFile !== undefined && command && command !== 'analyze' && !values.help && !values.version) {
+    throw new Error('--scenario-budgets is only supported by analyze.');
+  }
   if (values.version) console.log(VERSION);
   else if (values.help || !command) console.log(HELP);
   else if (command === 'view') {
@@ -89,8 +95,17 @@ try {
       const analysis = analyzeHar(input, path.basename(file), { config, ...(values.page === undefined ? {} : { pageId: values.page }), query: values.query });
       const baseline = values.baseline ? analyzeHar(await load(values.baseline), path.basename(values.baseline), { config, ...(values['baseline-page'] === undefined ? {} : { pageId: values['baseline-page'] }) }) : null;
       const comparison = baseline ? compareHar(baseline, analysis) : null;
+      const scenarioBudgets = scenarioFile === undefined ? [] : evaluateScenarioBudgets(analysis.entries, JSON.parse(await load(scenarioFile)));
+      const scenarioFailed = scenarioBudgets.some(result => result.status !== 'pass');
+      const globalBudgetFailed = values.config && analysis.budgets.some(result => result.status !== 'pass');
+      analysis.budgets.push(...scenarioBudgets);
+      if (values.format === 'csv' && scenarioBudgets.length) {
+        for (const result of scenarioBudgets) {
+          process.stderr.write(`Scenario [${result.status}] ${terminalSafe(result.label)}: ${result.actual} / ${result.limit} ${result.unit}\n`);
+        }
+      }
       output = values.format === 'json' ? JSON.stringify({ ...analysis, comparison }, null, 2) + '\n' : values.format === 'markdown' ? createReport(analysis, comparison) : values.format === 'html' ? createHtmlReport(analysis, comparison) : values.format === 'csv' ? createCsv(analysis) : textReport(analysis, comparison);
-      failed = Boolean(values['fail-on-errors'] && analysis.summary.failed || values['fail-on-regression'] && comparison?.regressions || values['fail-on-new-failures'] && comparison?.newFailures || budget !== null && analysis.summary.p95 > budget || values.config && analysis.budgets.some(b => b.status !== 'pass'));
+      failed = Boolean(values['fail-on-errors'] && analysis.summary.failed || values['fail-on-regression'] && comparison?.regressions || values['fail-on-new-failures'] && comparison?.newFailures || budget !== null && analysis.summary.p95 > budget || globalBudgetFailed || scenarioFailed);
     }
     if (values.output) { await writeFile(values.output, output, { flag: 'wx' }); process.stderr.write(`Wrote ${terminalSafe(values.output)}\n`); }
     else process.stdout.write(output);
